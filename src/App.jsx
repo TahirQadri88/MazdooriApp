@@ -9,6 +9,7 @@ import {
 } from 'lucide-react';
 
 // Firebase Imports
+import { getLocalDateStr, makeInPeriod, computeLedger } from './lib/ledger';
 import { initializeApp, getApps } from 'firebase/app';
 import { getAuth, signInAnonymously, onAuthStateChanged } from 'firebase/auth';
 import { 
@@ -241,11 +242,7 @@ const loadHtml2Canvas = () => new Promise((resolve, reject) => {
   document.head.appendChild(s);
 });
 
-// Timezone safe date string (YYYY-MM-DD)
-const getLocalDateStr = (d = new Date()) => {
-  const offset = d.getTimezoneOffset() * 60000;
-  return new Date(d.getTime() - offset).toISOString().split('T')[0];
-};
+// getLocalDateStr (timezone-safe YYYY-MM-DD) lives in ./lib/ledger
 
 // Formats YYYY-MM-DD to DD-MMM-YYYY (English admin screens)
 const fmtDate = (d) => {
@@ -351,6 +348,14 @@ export default function App() {
     window.addEventListener('beforeinstallprompt', handler);
     return () => window.removeEventListener('beforeinstallprompt', handler);
   }, []);
+
+  const installApp = async () => {
+    if (!prompt) return;
+    prompt.prompt();
+    try { await prompt.userChoice; } catch { /* user dismissed */ }
+    setPrompt(null);
+    setIsInstallable(false);
+  };
 
   useEffect(() => {
     if (!user) return;
@@ -1613,7 +1618,7 @@ function buildRiderReport({ riderName, tripList, advEntries, totalFare, totalAdv
 }
 
 // Rider view: only their own trips
-function RiderPayDash({ dispatches, ridesUser, riderAdvances }) {
+function RiderPayDash({ dispatches, ridesUser, riderAdvances, showToast }) {
   const myPending   = dispatches.filter(d => d.riderId === ridesUser.id && d.entryStatus === 'pending').sort((a,b) => b.createdAt - a.createdAt);
   const myFin       = dispatches.filter(d => d.riderId === ridesUser.id && d.entryStatus === 'finalized');
   const totalEarned = myFin.reduce((s, d) => s + (d.finalFare || 0), 0);
@@ -1666,33 +1671,12 @@ function RiderPayDash({ dispatches, ridesUser, riderAdvances }) {
     showToast(isRickshaw ? '✓ بل حذف' : '✓ Deleted');
   };
 
-  const todayStr  = getLocalDateStr();
-  const sevenDaysAgo = new Date(); sevenDaysAgo.setDate(sevenDaysAgo.getDate() - 6);
-  const weekStart = getLocalDateStr(sevenDaysAgo);
-  const monthStart = todayStr.slice(0, 7) + '-01';
-  const inPeriod = d => {
-    if (period === 'today')  return d.date === todayStr;
-    if (period === 'week')   return d.date >= weekStart && d.date <= todayStr;
-    if (period === 'month')  return d.date >= monthStart;
-    if (period === 'custom') return d.date >= customStart && d.date <= customEnd;
-    return true;
-  };
-  const periodTrips    = myFin.filter(inPeriod);
-  const periodAdvances = myAdvances.filter(inPeriod);
-  const periodEarned   = periodTrips.reduce((s, d) => s + (d.finalFare || 0), 0);
-  const periodBills    = periodAdvances.filter(a => a.type === 'bill_paid').reduce((s, a) => s + (a.amount || 0), 0);
-  const periodPayments = periodAdvances.filter(a => a.type !== 'bill_paid').reduce((s, a) => s + (a.amount || 0), 0);
-
-  // Opening balance = everything BEFORE this period
-  const preTrips    = period === 'all' ? [] : myFin.filter(d => !inPeriod(d));
-  const preAdv      = period === 'all' ? [] : myAdvances.filter(a => !inPeriod(a));
-  const preFare     = preTrips.reduce((s, d) => s + (d.finalFare || 0), 0);
-  const preBills    = preAdv.filter(a => a.type === 'bill_paid').reduce((s, a) => s + (a.amount || 0), 0);
-  const prePayments = preAdv.filter(a => a.type !== 'bill_paid').reduce((s, a) => s + (a.amount || 0), 0);
-  const openingBalance = preFare + preBills - prePayments;
-
-  const subtotal   = openingBalance + periodEarned + periodBills;
-  const netBalance = subtotal - periodPayments; // always equals adminOwes
+  // Ledger maths lives in ./lib/ledger (unit-tested). Opening balance = everything BEFORE this period.
+  const inPeriod = makeInPeriod(period, { customStart, customEnd });
+  const {
+    periodTrips, periodAdv: periodAdvances, periodFare: periodEarned,
+    periodBills, periodPayments, openingBalance, subtotal, netBalance, // netBalance always equals all-time balance
+  } = computeLedger({ trips: myFin, advances: myAdvances, period, inPeriod });
   const periodLabel = period === 'today'  ? t('Today', 'آج')
                     : period === 'week'   ? t('This Week', 'اس ہفتے')
                     : period === 'month'  ? t('This Month', 'اس مہینے')
@@ -2418,7 +2402,7 @@ function RiderView({ dispatches, riders, riderAdvances, rickshawAreaRates, dispa
           {isRickshaw ? 'میری رائڈز' : 'My Trips'}
         </button>
       </div>
-      {tab === 'mypay'   && <RiderPayDash dispatches={dispatches} ridesUser={ridesUser} riderAdvances={riderAdvances} />}
+      {tab === 'mypay'   && <RiderPayDash dispatches={dispatches} ridesUser={ridesUser} riderAdvances={riderAdvances} showToast={showToast} />}
       {tab === 'new'     && (ridesUser.type === 'rickshaw'
         ? <RickshawDayEntry rickshawAreaRates={rickshawAreaRates} ridesUser={ridesUser} showToast={showToast} onDone={() => setTab('mypay')} />
         : <DispatchForm riderType={ridesUser.type || 'bike'} ridesUser={ridesUser} dispatchSettings={dispatchSettings} rickshawAreaRates={rickshawAreaRates} showToast={showToast} onDone={() => setTab('history')} />)}
@@ -2873,18 +2857,7 @@ function AdminLedger({ dispatches, riders, riderAdvances, showToast }) {
   const [customEnd, setCustomEnd]     = useState(getLocalDateStr());
   const [expandedId, setExpandedId]   = useState(null);
 
-  const today      = getLocalDateStr();
-  const sevenAgo   = new Date(); sevenAgo.setDate(sevenAgo.getDate() - 6);
-  const weekStart  = getLocalDateStr(sevenAgo);
-  const monthStart = today.slice(0, 7) + '-01';
-
-  const inPeriod = d => {
-    if (period === 'today')  return d.date === today;
-    if (period === 'week')   return d.date >= weekStart && d.date <= today;
-    if (period === 'month')  return d.date >= monthStart;
-    if (period === 'custom') return d.date >= customStart && d.date <= customEnd;
-    return true;
-  };
+  const inPeriod = makeInPeriod(period, { customStart, customEnd });
 
   const allFin    = dispatches.filter(d => d.entryStatus === 'finalized');
   const nonAdmins = riders.filter(r => !r.roles?.includes('admin'));
@@ -2892,25 +2865,8 @@ function AdminLedger({ dispatches, riders, riderAdvances, showToast }) {
   const riderData = nonAdmins.map(r => {
     const myFin = allFin.filter(d => d.riderId === r.id);
     const myAdv = (riderAdvances || []).filter(a => a.riderId === r.id);
-
-    const periodTrips = myFin.filter(inPeriod);
-    const periodAdv   = myAdv.filter(inPeriod);
-
-    const preTrips = period === 'all' ? [] : myFin.filter(d => !inPeriod(d));
-    const preAdv   = period === 'all' ? [] : myAdv.filter(a => !inPeriod(a));
-
-    const preFare     = preTrips.reduce((s, d) => s + (d.finalFare || 0), 0);
-    const preBills    = preAdv.filter(a => a.type === 'bill_paid').reduce((s, a) => s + (a.amount || 0), 0);
-    const prePayments = preAdv.filter(a => a.type !== 'bill_paid').reduce((s, a) => s + (a.amount || 0), 0);
-    const openingBalance = preFare + preBills - prePayments;
-
-    const periodFare     = periodTrips.reduce((s, d) => s + (d.finalFare || 0), 0);
-    const periodBills    = periodAdv.filter(a => a.type === 'bill_paid').reduce((s, a) => s + (a.amount || 0), 0);
-    const periodPayments = periodAdv.filter(a => a.type !== 'bill_paid').reduce((s, a) => s + (a.amount || 0), 0);
-    const subtotal       = openingBalance + periodFare + periodBills;
-    const netBalance     = subtotal - periodPayments;
-
-    return { rider: r, periodTrips, periodAdv, openingBalance, periodFare, periodBills, periodPayments, subtotal, netBalance, myFin, myAdv };
+    // Ledger maths lives in ./lib/ledger (unit-tested)
+    return { rider: r, myFin, myAdv, ...computeLedger({ trips: myFin, advances: myAdv, period, inPeriod }) };
   }).filter(r => r.myFin.length > 0 || r.myAdv.length > 0);
 
   const grandFare     = riderData.reduce((s, r) => s + r.periodFare, 0);
@@ -5108,3 +5064,6 @@ function RidesSettings({ dispatchSettings, rickshawAreaRates, showToast }) {
     </div>
   );
 }
+
+// Named exports for tests only (src/screens.test.js). Not used by the app.
+export { RiderPayDash, AdminApproval, AdminLedger, RidesReports };
