@@ -1,13 +1,13 @@
 {
   "files": {
-    "main.css": "/MazdooriApp/static/css/main.e7fec321.css",
-    "main.js": "/MazdooriApp/static/js/main.928262e2.js",
+    "main.css": "/MazdooriApp/static/css/main.bbd0e295.css",
+    "main.js": "/MazdooriApp/static/js/main.9f28bc28.js",
     "index.html": "/MazdooriApp/index.html",
-    "main.e7fec321.css.map": "/MazdooriApp/static/css/main.e7fec321.css.map",
-    "main.928262e2.js.map": "/MazdooriApp/static/js/main.928262e2.js.map"
+    "main.bbd0e295.css.map": "/MazdooriApp/static/css/main.bbd0e295.css.map",
+    "main.9f28bc28.js.map": "/MazdooriApp/static/js/main.9f28bc28.js.map"
   },
   "entrypoints": [
-    "static/css/main.e7fec321.css",
-    "static/js/main.928262e2.js"
+    "static/css/main.bbd0e295.css",
+    "static/js/main.9f28bc28.js"
   ]
 }
