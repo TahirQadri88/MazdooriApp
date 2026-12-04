@@ -1,34 +1,61 @@
-name: Build and Deploy Mazdoori App
+name: Build, test and deploy
 
+# Every pull request and every push to main is checked.
+# Only a push to main (or a manual run on main) deploys to GitHub Pages.
 on:
   push:
-    branches:
-      - main  # This tells the robot: "When I save to main, start working"
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
 
 permissions:
   contents: write
 
+# Never run two deploys at once; let a running deploy finish.
+concurrency:
+  group: pages-${{ github.ref }}
+  cancel-in-progress: false
+
 jobs:
-  build-and-deploy:
+  check-and-deploy:
     runs-on: ubuntu-latest
+    env:
+      TZ: Asia/Karachi   # dates in tests match the riders' local time
     steps:
-      - name: Checkout Code
+      - name: Checkout code
         uses: actions/checkout@v4
 
-      - name: Setup Node.js
+      - name: Set up Node.js
         uses: actions/setup-node@v4
         with:
-          node-version: 18
+          node-version: 22
+          cache: npm
 
-      - name: Install Dependencies
-        run: npm install
+      - name: Install exact dependencies (package-lock.json)
+        run: npm ci
 
-      - name: Build Project
+      - name: Lint (fails on errors such as undefined variables)
+        run: npm run lint
+
+      - name: Unit and screen tests
+        run: npm test -- --watchAll=false
+
+      - name: Build
+        # GitHub sets CI=true, which would turn lint *warnings* into build
+        # failures. Errors are already caught by the lint step above.
         run: npm run build
+        env:
+          CI: false
+
+      - name: Install browser for smoke test
+        run: npx playwright install --with-deps chromium
+
+      - name: Smoke test the built site (main app + rider app)
+        run: npm run smoke
 
       - name: Deploy to GitHub Pages
+        if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
         uses: JamesIves/github-pages-deploy-action@v4
         with:
           folder: build
           branch: gh-pages
-
